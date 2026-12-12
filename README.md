@@ -374,6 +374,19 @@ vhs assets/demo.tape
 
 ---
 
+## 用固定輸入追查 📐 的百分比
+
+如果同一個模型顯示的上下文比例跟手算不同，先用這段合成資料測試第二行。這段指令關閉 GitHub 查詢，並把工作目錄設成 `/`。
+
+```sh
+printf '%s\n' '{"cwd":"/","context_window":{"used_percentage":null,"context_window_size":200000,"current_usage":{"input_tokens":1000,"cache_creation_input_tokens":2000,"cache_read_input_tokens":50000}}}' |
+  SUSHI_GH=0 COLUMNS=160 bash sushi-statusline.sh
+```
+
+當 `used_percentage` 為 `null` 時，腳本把三個輸入欄位相加，因此 `53,000 / 200,000 = 26.5%`，四捨五入顯示 `📐27%`。再把 `null` 改成 `42.4`，其餘欄位不變，結果應為 `📐42%`。這組對照可檢查是否優先使用 [Claude Code 提供的 `used_percentage`](https://code.claude.com/docs/en/statusline)。[回歸測試](tests/run.sh)另有剛開啟工作階段、尚未收到用量的案例。
+
+---
+
 ## 測試
 
 ```bash
