@@ -4,6 +4,7 @@ assets/*.webm
 
 # macOS
 .DS_Store
+._*
 
 # Editors
 .vscode/
@@ -13,3 +14,12 @@ assets/*.webm
 
 # OMC session state (should never be committed)
 .omc/
+
+# Private local configuration
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+settings.json
+settings.json.*
+settings.local.json

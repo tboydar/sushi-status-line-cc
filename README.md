@@ -1,8 +1,20 @@
 # 🍣 Sushi Status Line for Claude Code
 
-![Sushi belt demo](assets/demo.gif)
+把 Claude Code 的狀態列變成每秒捲動的迴轉壽司帶。下方顯示 Git 分支、模型、費用與用量，視窗變窄時自動收起次要欄位。
 
-Claude Code 的 status line 變成一條迴轉壽司輸送帶：每秒 🍣🍱🍤 從左往右流過，中間隨機空隙，idle 時也會動。帶子長度會自動貼齊終端機寬度。
+[安裝](#從零開始安裝) · [顯示設定](#自訂參數) · [測試](#測試) · [設定檔範例](settings.example.json)
+
+![壽司帶和狀態列動畫](assets/demo.gif)
+
+**先試看**　已有 Bash、jq 和 Git 時，可以先在終端機預覽。示範腳本使用模擬資料，按 `Ctrl+C` 離開，不會改動 Claude Code 的設定。
+
+```bash
+git clone https://github.com/tboydar/sushi-status-line-cc.git
+cd sushi-status-line-cc
+bash demo.sh
+```
+
+若想保留這個路徑，直接接著看 [如何掛到 Claude Code](#5-掛到-claude-code)。安裝後請保留專案目錄，因為設定檔會記錄腳本的絕對路徑。
 
 ## 預覽
 
@@ -105,14 +117,7 @@ fmt_time() {
 
 ### 1. 先有 Claude Code
 
-這個 status line 只適用於 [Claude Code](https://claude.com/product/claude-code)（Anthropic 官方 CLI）。還沒有的話：
-
-```bash
-# macOS / Linux / WSL
-curl -fsSL https://claude.ai/install.sh | bash
-```
-
-裝好後執行 `claude` 開第一個 session，確認能跑就 `exit` 離開。
+請依 [Claude Code 安裝指南](https://code.claude.com/docs/en/setup) 完成安裝。執行 `claude` 確認能啟動，再以 `exit` 離開。
 
 > 需要 **Claude Code 2.x 以上**（`refreshInterval` 在 2.x 才加進去）。帶子自動貼齊寬度靠的是 Claude Code 放進 `COLUMNS` 的終端機寬度；太舊的版本沒有這個值，帶子會退回固定 30 格。
 
@@ -150,43 +155,13 @@ cd ~/.claude/hud/sushi
 ./install.sh
 ```
 
-會印出要貼進 `~/.claude/settings.json` 的 JSON 片段，長這樣：
+`install.sh` 會設定腳本執行權限並印出 `statusLine` 片段。它不會寫入 `~/.claude/settings.json`。需要完整 JSON 物件時，執行 `./install.sh --json`。
 
-```json
-"statusLine": {
-  "type": "command",
-  "command": "/your/clone/path/sushi-statusline.sh",
-  "refreshInterval": 1
-}
-```
+1. 先備份原有的 `~/.claude/settings.json`，將備份保存在私人目錄。若檔案不存在，請先建立空物件 `{}`。
+2. 將安裝腳本產生的 `statusLine` 合併到最上層，保留其他設定。若原本已有自訂狀態列，先記下原來的命令，以便還原。
+3. 執行 `jq -e '.statusLine.type == "command" and (.statusLine.command | type == "string")' ~/.claude/settings.json`。輸出應為 `true`。
 
-**貼進 settings.json 的步驟：**
-
-1. 打開 `~/.claude/settings.json`（沒有就新建一個 `{}` 空物件）
-2. 把上面的 `"statusLine": { ... }` 合併到最上層
-3. 檢查整份 JSON 仍合法：`jq . ~/.claude/settings.json`
-
-完整的 `settings.json` 長這樣（最小範例）：
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "/Users/you/.claude/hud/sushi/sushi-statusline.sh",
-    "refreshInterval": 1
-  }
-}
-```
-
-repo 裡的 `settings.example.json` 就是這份最小範例；把 `command` 換成你的實際絕對路徑即可。
-
-`install.sh` 本身不會動你的設定檔。不想手動貼的話，`./install.sh --json` 只印出 JSON 物件，可以自己交給 jq 合併（先備份）：
-
-```bash
-cp ~/.claude/settings.json ~/.claude/settings.json.bak
-jq -s '.[0] * .[1]' ~/.claude/settings.json <(./install.sh --json) > ~/.claude/settings.json.new \
-  && mv ~/.claude/settings.json.new ~/.claude/settings.json
-```
+[最小設定檔](settings.example.json) 只示範格式，請使用安裝腳本印出的實際路徑。回報問題時只附上移除個人路徑的 `statusLine` 片段，避免分享整份設定檔。
 
 ### 6. 重啟 Claude Code
 
