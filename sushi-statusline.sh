@@ -24,6 +24,7 @@ MARGIN=${SUSHI_MARGIN:-4}             # 終端機寬度要扣掉的邊。setting
 GIT_TTL=${SUSHI_GIT_TTL:-5}           # git 狀態快取秒數；0 = 每次都問 git
 SHOW_GH=${SUSHI_GH:-1}                # 1 = 用 gh 查 GitHub 的 open issue / PR 數量；0 = 關掉
 GH_TTL=${SUSHI_GH_TTL:-300}           # GitHub 數量快取秒數（最少 60）
+SHOW_PACE=${SUSHI_PACE:-0}            # 1 = 依視窗已過時間線性外推 100% 時間（⏩）；預設 0 = 關閉
 # 終端機太窄時，資訊列依這個順序一次拿掉一段（📁 永遠留著）
 DROP_ORDER=${SUSHI_DROP_ORDER:-time cost pr gh model rate ctx git}
 # 🍣 壽司 emoji 池，自行替換口味（每個都要是 2 欄寬的 emoji）
@@ -44,6 +45,7 @@ uint "$EMPTY_PROB" 65;    EMPTY_PROB=$REPLY
 uint "$MARGIN" 4;         MARGIN=$REPLY
 uint "$GIT_TTL" 5;        GIT_TTL=$REPLY
 uint "$GH_TTL" 300;       GH_TTL=$REPLY
+uint "$SHOW_PACE" 0;      SHOW_PACE=$REPLY
 # 和 GIT_TTL 不同，這個沒有「0 = 不快取」：那等於每次 render 打一次 GitHub API，幾十分鐘就把額度用完
 [ "$GH_TTL" -lt 60 ] && GH_TTL=60
 
@@ -68,6 +70,17 @@ else
   NOW=${REPLY%% *}; CLOCK=${REPLY#* }
 fi
 uint "$NOW" 0; NOW=$REPLY
+
+# 選用的除錯入口：--payload FILE 從固定檔案讀 Claude Code 的 JSON，不從 stdin。
+# 不合法的參數寫到 stderr 並回 2；正常由 Claude Code 呼叫時不帶參數，仍讀 stdin。
+if [ $# -gt 0 ]; then
+  if [ "$#" -eq 2 ] && [ "$1" = "--payload" ] && [ -r "$2" ]; then
+    exec < "$2"
+  else
+    printf 'usage: %s [--payload FILE]\n' "$0" >&2
+    exit 2
+  fi
+fi
 
 # ═══════════════════════════════════════════
 # 一次 jq 讀完所有欄位
@@ -337,6 +350,23 @@ if [ -n "$PR_NUM" ] && [ "$PR_NUM" -gt 0 ]; then
 fi
 
 # ── rate limit ──
+# pace_mark used resets_at window_seconds 格式 → REPLY：空字串（不外推）或「⏩預估撞 100% 的時間」。
+# 線性外推假設「從視窗起點到現在」的平均速度維持不變：elapsed = now − (resets_at − window)，
+# 剩餘時間 eta = (100 − used) × elapsed ÷ used。只有預估會早於 resets_at 撞到 100% 才顯示；
+# 沒有用量、已經 100%、缺 resets_at、時間戳在未來或已過（資料異常）一律不顯示。
+pace_mark() {
+  REPLY=""
+  [ "$SHOW_PACE" = 1 ] || return 0
+  local used=$1 reset=$2 window=$3 fmt=$4 elapsed eta
+  [ -n "$used" ] && [ -n "$reset" ] || return 0
+  [ "$used" -gt 0 ] && [ "$used" -lt 100 ] && [ "$reset" -gt "$NOW" ] || return 0
+  elapsed=$(( NOW - (reset - window) ))
+  [ "$elapsed" -gt 0 ] || return 0
+  eta=$(( (100 - used) * elapsed / used ))
+  [ $(( NOW + eta )) -lt "$reset" ] || return 0
+  fmt_time "$fmt" "$(( NOW + eta ))" && REPLY="⏩$REPLY"
+}
+
 # 5h 與 7d 各自獨立：有的方案只送其中一個，所以不能把 7d 掛在 5h 底下。
 RATE_INFO=""
 if [ -n "$RATE_5H" ] || [ -n "$RATE_7D" ]; then
@@ -346,8 +376,10 @@ if [ -n "$RATE_5H" ] || [ -n "$RATE_7D" ]; then
   if [ "$LEAD" -ge 80 ]; then RATE_INFO="🔴"
   elif [ "$LEAD" -ge 50 ]; then RATE_INFO="🟡"
   else RATE_INFO="🟢"; fi
-  [ -n "$RATE_5H" ] && RATE_INFO="$RATE_INFO 5h:${RATE_5H}%"
-  [ -n "$RATE_7D" ] && RATE_INFO="$RATE_INFO 7d:${RATE_7D}%"
+  pace_mark "$RATE_5H" "$RESET_5H" 18000 '%H:%M';    PACE_5H=$REPLY
+  pace_mark "$RATE_7D" "$RESET_7D" 604800 '%m/%d %H:%M'; PACE_7D=$REPLY
+  [ -n "$RATE_5H" ] && RATE_INFO="$RATE_INFO 5h:${RATE_5H}%${PACE_5H:+ $PACE_5H}"
+  [ -n "$RATE_7D" ] && RATE_INFO="$RATE_INFO 7d:${RATE_7D}%${PACE_7D:+ $PACE_7D}"
   # 5h 的重設頂多幾小時後，給時刻就夠；只有 7d 時可能是好幾天後，要帶日期
   if [ -n "$RATE_5H" ]; then
     [ -n "$RESET_5H" ] && fmt_time '%H:%M' "$RESET_5H" && RATE_INFO="$RATE_INFO ↻$REPLY"

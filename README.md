@@ -155,7 +155,21 @@ cd ~/.claude/hud/sushi
 ./install.sh
 ```
 
-`install.sh` 會設定腳本執行權限並印出 `statusLine` 片段。它不會寫入 `~/.claude/settings.json`。需要完整 JSON 物件時，執行 `./install.sh --json`。
+`install.sh` 會設定腳本執行權限並印出 `statusLine` 片段，預設不會改任何設定檔。需要完整 JSON 物件時，執行 `./install.sh --json`。
+
+想讓它直接備份並寫入 `~/.claude/settings.json`（只更新最上層 `statusLine`、保留其他欄位）：
+
+```bash
+./install.sh --write
+```
+
+寫入前會把原檔備份成 `~/.claude/settings.json.sushi-backup`；原本沒有設定檔時則留下 `settings.json.sushi-backup.absent` 標記。合併結果先寫到同目錄的暫存檔，再以 `mv` 原子替換；若現有內容不是合法 JSON 物件，會直接失敗且不改任何檔案。要還原時執行：
+
+```bash
+./install.sh --restore
+```
+
+`--write` / `--restore` 都可用 `--settings FILE` 指定其他設定檔，或沿用 `CLAUDE_CONFIG_DIR`。想自己動手的人，仍可照下面步驟手動合併：
 
 1. 先備份原有的 `~/.claude/settings.json`，將備份保存在私人目錄。若檔案不存在，請先建立空物件 `{}`。
 2. 將安裝腳本產生的 `statusLine` 合併到最上層，保留其他設定。若原本已有自訂狀態列，先記下原來的命令，以便還原。
@@ -169,8 +183,8 @@ cd ~/.claude/hud/sushi
 
 ### 停用或移除
 
-1. 從 `~/.claude/settings.json` 移除最上層的 `"statusLine"` 設定並存檔。
-2. 刪掉 clone 下來的目錄即可；`install.sh` 沒有改過其他設定。
+1. 從 `~/.claude/settings.json` 移除最上層的 `"statusLine"` 設定並存檔。若是用 `./install.sh --write` 安裝的，直接執行 `./install.sh --restore` 會還原寫入前的備份；原本沒有設定檔的話會把檔案移除。備份還原一次後就會刪除，讓下次 `--write` 重新記錄當時的原檔。
+2. 刪掉 clone 下來的目錄即可；`install.sh` 預設不會改設定，`--write` 也只會動 `statusLine` 與備份檔。
 3. 執行期快取在 `${TMPDIR:-/tmp}/sushi-statusline-<uid>/`，刪掉不影響 Claude Code 本身。
 
 ---
@@ -193,8 +207,27 @@ cd ~/.claude/hud/sushi
 | `SUSHI_GIT_TTL` | `GIT_TTL` | `5` | git 狀態快取幾秒；`0` = 每次都問 git |
 | `SUSHI_GH` | `SHOW_GH` | `1` | `1` = 查 GitHub 的 issue / PR 數量；`0`（或其他任何值）= 不查 |
 | `SUSHI_GH_TTL` | `GH_TTL` | `300` | GitHub 數量快取幾秒。最少 60：設得更小也當 60，免得變成每秒打一次 API |
+| `SUSHI_PACE` | `SHOW_PACE` | `0` | `1` = 依 5h / 7d 視窗目前已過時間線性外推，若會在重設前用到 100% 就在百分比後顯示 `⏩ 預估時刻`；預設 `0` = 關閉 |
 
 改完執行 `./demo.sh` 即時看效果（環境變數一樣吃：`SUSHI_EMPTY_PROB=30 ./demo.sh`）。
+
+### 用量節奏預測（`SUSHI_PACE=1`）
+
+預設關閉。開啟後 5h / 7d 各自在百分比後面加上 `⏩` 與預估撞到 100% 的時刻：
+
+```bash
+SUSHI_PACE=1 ./demo.sh
+```
+
+想固定開啟，就在 `settings.json` 的 `command` 前面加上環境變數：
+
+```json
+"command": "SUSHI_PACE=1 /your/clone/path/sushi-statusline.sh"
+```
+
+算法是線性外推：假設從視窗起點（`resets_at` 減去視窗長度，5h = 18000 秒、7d = 604800 秒）到現在的平均速度不變，`預估剩餘秒數 = (100 − 已用百分比) × 已過秒數 ÷ 已用百分比`。只有預估會早於 `resets_at` 撞到 100% 才顯示，例如 `5h:80% ⏩11:51 ↻13:06`；5h 顯示 `HH:MM`，7d 顯示 `MM/DD HH:MM`。用量 0%、已 100%、缺 `resets_at`、時間戳已過或在未來、或資料格式異常時都不顯示。
+
+這只是「照目前速度會不會提早用完」的提醒，不是 Claude Code 官方配額演算法：實際用量可能突然暴增或停下來。視窗重設後會依新資料重新計算；`fmt_time` 失敗（例如舊 bash 找不到可用的 `date`）時也不會顯示 `⏩`。
 
 ---
 
@@ -385,6 +418,14 @@ printf '%s\n' '{"cwd":"/","context_window":{"used_percentage":null,"context_wind
 
 當 `used_percentage` 為 `null` 時，腳本把三個輸入欄位相加，因此 `53,000 / 200,000 = 26.5%`，四捨五入顯示 `📐27%`。再把 `null` 改成 `42.4`，其餘欄位不變，結果應為 `📐42%`。這組對照可檢查是否優先使用 [Claude Code 提供的 `used_percentage`](https://code.claude.com/docs/en/statusline)。[回歸測試](tests/run.sh)另有剛開啟工作階段、尚未收到用量的案例。
 
+也可以把同一段 JSON 存成 `fixture.json`，用 `--payload` 從檔案讀取（不從 stdin 讀；正常由 Claude Code 呼叫時不需要帶參數）：
+
+```sh
+SUSHI_GH=0 COLUMNS=160 bash sushi-statusline.sh --payload fixture.json
+```
+
+`--payload` 的檔案不存在、讀不到、缺檔名或帶了不認得的參數時，會在 stderr 印出用法並回傳 2，不輸出狀態列。
+
 ---
 
 ## 測試
@@ -403,11 +444,12 @@ bash tests/run.sh        # 需要 jq、git、python3
 ```
 sushi-status-line-cc/
 ├── README.md                  # 本檔
+├── CHANGELOG.md               # 版本變更紀錄
 ├── LICENSE                    # MIT
 ├── .gitignore
-├── sushi-statusline.sh        # 主腳本
+├── sushi-statusline.sh        # 主腳本（支援 --payload FILE）
 ├── settings.example.json      # settings.json 最小完整範例
-├── install.sh                 # 印出待貼 JSON（不自動改設定）
+├── install.sh                 # 印出設定片段；--write / --restore 可備份寫入與還原
 ├── demo.sh                    # 本機預覽，不動設定
 ├── tests/
 │   └── run.sh                 # 測試
