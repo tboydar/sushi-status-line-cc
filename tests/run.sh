@@ -143,7 +143,27 @@ eq "$L2" '📁 proj | 🥢 Opus 4.7 | 💰$0.1234 | 📐26% | 🟢 5h:12% 7d:35%
 
 t "空輸入：照樣兩行，欄位用預設值"
 sl ''; clean
-has "$L2" '🥢 N/A | 💰$0.0000 | 📐0%'
+
+t "--payload FILE：從檔案讀固定 JSON，不讀 stdin"
+printf '%s' "$FULL" >"$WORK/fixture.json"
+env -i PATH="$WORK/bin" TMPDIR="$WORK/cache" TZ=UTC SUSHI_NOW="$NOW" SUSHI_GH=0 \
+  "$BASH" "$SCRIPT" --payload "$WORK/fixture.json" </dev/null >"$WORK/stdout" 2>"$WORK/stderr"
+RC=$?
+{ IFS= read -r L1; IFS= read -r L2; } <"$WORK/stdout"
+NLINES=$(wc -l <"$WORK/stdout" | tr -d ' ')
+ERR=$(cat "$WORK/stderr")
+clean
+eq "$L2" '📁 proj | 🥢 Opus 4.7 | 💰$0.1234 | 📐26% | 🟢 5h:12% 7d:35% ↻13:53 | 🕐11:06:40'
+
+t "--payload 檔案不存在、缺檔名或未知參數：exit 2、stderr 有 usage、不輸出狀態列"
+for args in '--payload' '--payload /no/such/fixture.json' '--bogus'; do
+  # shellcheck disable=SC2086  # 刻意用空白拆成多個參數測試 CLI
+  printf '' | env -i PATH="$WORK/bin" TMPDIR="$WORK/cache" TZ=UTC SUSHI_NOW="$NOW" SUSHI_GH=0 \
+    "$BASH" "$SCRIPT" $args >"$WORK/stdout" 2>"$WORK/stderr"
+  eq "$?" 2
+  eq "$(wc -l <"$WORK/stdout" | tr -d ' ')" 0
+  has "$(cat "$WORK/stderr")" 'usage:'
+done
 
 t "不是 JSON：jq 的錯誤訊息不會漏到畫面上"
 sl 'not json'; clean
@@ -483,10 +503,49 @@ t "rate：完全沒有 rate_limits → 整段不出現"
 sl '{"cwd":"'"$P"'","model":{"display_name":"X"}}'
 eq "$L2" '📁 proj | 🥢 X | 💰$0.0000 | 📐0% | 🕐11:06:40'
 
-t "bash 沒有 printf %()T 時退回 date：BSD 的 -r、GNU / busybox 的 -d @ 都要對"
+t "SUSHI_PACE 預設關閉：高用量也不顯示 ⏩"
+sl "$(RL '{"five_hour":{"used_percentage":80,"resets_at":1795007200}}')"; clean
+has "$L2" '5h:80% ↻13:06 | '
+hasnt "$L2" '⏩'
+
+t "SUSHI_PACE=1：5h 用量高於視窗平均速度 → 線性外推 100% 時刻"
+sl "$(RL '{"five_hour":{"used_percentage":80,"resets_at":1795007200}}')" SUSHI_PACE=1; clean
+eq "$L2" '📁 proj | 🥢 X | 💰$0.0000 | 📐0% | 🔴 5h:80% ⏩11:51 ↻13:06 | 🕐11:06:40'
+
+t "SUSHI_PACE=1：低於視窗平均速度（預估重設後才到 100%）→ 不顯示 ⏩"
+sl "$(RL '{"five_hour":{"used_percentage":50,"resets_at":1795007200}}')" SUSHI_PACE=1; clean
+has "$L2" '🟡 5h:50% ↻13:06 | '
+hasnt "$L2" '⏩'
+
+t "SUSHI_PACE=1：只有 7d 也外推，⏩ 帶日期"
+sl "$(RL '{"seven_day":{"used_percentage":60,"resets_at":1795259200}}')" SUSHI_PACE=1; clean
+eq "$L2" '📁 proj | 🥢 X | 💰$0.0000 | 📐0% | 🟡 7d:60% ⏩11/21 03:06 ↻11/21 11:06 | 🕐11:06:40'
+
+t "SUSHI_PACE=1：兩個視窗各自外推；不會撞 100% 的那個不顯示 ⏩"
+sl "$(RL '{"five_hour":{"used_percentage":75,"resets_at":1795007200},"seven_day":{"used_percentage":50,"resets_at":1795259200}}')" SUSHI_PACE=1; clean
+has "$L2" '🟡 5h:75% ⏩12:06 7d:50% ↻13:06 | '
+eq "$(count "$L2" '⏩')" 1
+
+t "SUSHI_PACE=1：0%、100%、缺 resets_at、已過、未來異常或非數字時間 → 不顯示 ⏩"
+for json in \
+  '{"five_hour":{"used_percentage":0,"resets_at":1795007200}}' \
+  '{"five_hour":{"used_percentage":100,"resets_at":1795007200}}' \
+  '{"five_hour":{"used_percentage":80}}' \
+  '{"five_hour":{"used_percentage":80,"resets_at":1794990000}}' \
+  '{"five_hour":{"used_percentage":80,"resets_at":1796000000}}' \
+  '{"five_hour":{"used_percentage":80,"resets_at":"tomorrow"}}'; do
+  sl "$(RL "$json")" SUSHI_PACE=1; clean; hasnt "$L2" '⏩'
+done
+
 # bash 4.2 以上平常走內建的 printf，date 那條路在 Linux 上根本跑不到。這裡匯出一個同名函式蓋掉 printf，
 # 遇到 %( 就失敗，等於模擬舊 bash。（bash 3.2 本來就走 date；它匯出函式用的變數名不同，這個設定對它沒作用）
 OLD_PRINTF='BASH_FUNC_printf%%=() { case $* in *"%("*) return 1 ;; esac; builtin printf "$@"; }'
+
+t "SUSHI_PACE=1：舊 bash 的 date 退回路線也能算 ⏩"
+sl "$(RL '{"five_hour":{"used_percentage":80,"resets_at":1795007200}}')" SUSHI_PACE=1 "$OLD_PRINTF"; clean
+has "$L2" '🔴 5h:80% ⏩11:51 ↻13:06 | '
+
+t "bash 沒有 printf %()T 時退回 date：BSD 的 -r、GNU / busybox 的 -d @ 都要對"
 sl "$FULL" "$OLD_PRINTF"; clean
 eq "$L2" '📁 proj | 🥢 Opus 4.7 | 💰$0.1234 | 📐26% | 🟢 5h:12% 7d:35% ↻13:53 | 🕐11:06:40'
 sl "$(RL '{"seven_day":{"used_percentage":34.6,"resets_at":1795400000}}')" "$OLD_PRINTF"
@@ -699,6 +758,60 @@ for dir_name in 'has space' "it's here"; do
 done
 SPACED="$WORK/has space"
 snippet=$("$BASH" "$SPACED/install.sh" --json 2>/dev/null)
+
+ORIG_SETTINGS='{"theme":"dark","statusLine":{"type":"command","command":"old"},"model":"opus"}'
+t "install.sh --write：保留其他欄位、更新 statusLine、先備份原檔"
+T_HOME="$WORK/install-home"; mkdir -p "$T_HOME/.claude"
+T_SET="$T_HOME/.claude/settings.json"
+printf '%s\n' "$ORIG_SETTINGS" >"$T_SET"
+out=$(HOME="$T_HOME" "$BASH" "$SPACED/install.sh" --write 2>&1); eq "$?" 0
+eq "$(cat "$T_SET.sushi-backup")" "$ORIG_SETTINGS"
+eq "$(jq -r '.statusLine.command' "$T_SET" 2>/dev/null)" "$(printf '%s' "$snippet" | jq -r '.statusLine.command')"
+eq "$(jq -r '[.theme, .model, .statusLine.refreshInterval] | join(",")' "$T_SET" 2>/dev/null)" 'dark,opus,1'
+has "$out" '已把 statusLine 寫入'
+# 第二次寫入不能把原始備份蓋掉
+printf '%s\n' '{"theme":"light"}' >"$T_SET"
+out=$(HOME="$T_HOME" "$BASH" "$SPACED/install.sh" --write 2>&1); eq "$?" 0
+eq "$(cat "$T_SET.sushi-backup")" "$ORIG_SETTINGS"
+eq "$(jq -r '.theme' "$T_SET" 2>/dev/null)" 'light'
+
+t "install.sh --restore：還原原檔並移除備份，第二次還原明確失敗"
+out=$(HOME="$T_HOME" "$BASH" "$SPACED/install.sh" --restore 2>&1); eq "$?" 0
+eq "$(cat "$T_SET")" "$ORIG_SETTINGS"
+if [ -e "$T_SET.sushi-backup" ]; then no "還原後備份還在"; else ok; fi
+out=$(HOME="$T_HOME" "$BASH" "$SPACED/install.sh" --restore 2>&1) && rc=0 || rc=$?
+eq "$rc" 1
+has "$out" '找不到備份'
+
+t "install.sh --write：原本沒有設定檔 → 建立；--restore 移除它"
+T_FRESH="$WORK/install-fresh"; mkdir -p "$T_FRESH"
+out=$(HOME="$T_FRESH" "$BASH" "$SPACED/install.sh" --write 2>&1); eq "$?" 0
+T_NEW="$T_FRESH/.claude/settings.json"
+eq "$(jq -r '.statusLine.type' "$T_NEW" 2>/dev/null)" 'command'
+out=$(HOME="$T_FRESH" "$BASH" "$SPACED/install.sh" --restore 2>&1); eq "$?" 0
+if [ -e "$T_NEW" ]; then no "還原後設定檔還在"; else ok; fi
+if [ -e "$T_NEW.sushi-backup" ] || [ -e "$T_NEW.sushi-backup.absent" ]; then no "還原後 marker 還在"; else ok; fi
+
+t "install.sh --write：設定不是合法 JSON 物件 → 失敗、原檔與備份都不動"
+T_BAD="$WORK/install-bad"; mkdir -p "$T_BAD/.claude"
+T_BADSET="$T_BAD/.claude/settings.json"
+for bad in '{ broken' '[]'; do
+  printf '%s\n' "$bad" >"$T_BADSET"; rm -f "$T_BADSET.sushi-backup" "$T_BADSET.sushi-backup.absent"
+  out=$(HOME="$T_BAD" "$BASH" "$SPACED/install.sh" --write 2>&1) && rc=0 || rc=$?
+  eq "$rc" 1
+  eq "$(cat "$T_BADSET")" "$bad"
+  if [ -e "$T_BADSET.sushi-backup" ]; then no "不應建立備份"; else ok; fi
+  has "$out" '沒有做任何修改'
+done
+
+t "install.sh --write/--restore --settings FILE：只碰指定的設定檔，路徑含空白也行"
+T_CUSTOM="$WORK/custom dir/settings.json"; mkdir -p "$WORK/custom dir"
+printf '%s\n' '{"keep":true}' >"$T_CUSTOM"
+out=$(HOME="$WORK/should-not-exist" "$BASH" "$SPACED/install.sh" --write --settings "$T_CUSTOM" 2>&1); eq "$?" 0
+eq "$(jq -r '[.keep, .statusLine.type] | join(",")' "$T_CUSTOM" 2>/dev/null)" 'true,command'
+if [ -e "$WORK/should-not-exist" ]; then no "指定 --settings 還碰 HOME"; else ok; fi
+out=$(HOME="$WORK/should-not-exist" "$BASH" "$SPACED/install.sh" --restore --settings "$T_CUSTOM" 2>&1); eq "$?" 0
+eq "$(cat "$T_CUSTOM")" '{"keep":true}'
 
 t "install.sh 不帶參數：只印說明，不碰 ~/.claude"
 out=$(HOME="$WORK/home" "$BASH" "$SPACED/install.sh" 2>&1); eq "$?" 0
